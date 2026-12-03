@@ -128,6 +128,14 @@ impl Volume {
         }
     }
 
+    /// Unlocks with a known master key (the fuzz target's way past PBKDF2).
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
+    pub fn unlock_with_master(&self, master: [u8; 16]) -> Result<LogicalVolume> {
+        let xts = volume_xts(&master, &self.0.family).ok_or_else(|| damaged(STRUCTURE, "volume key"))?;
+        Ok(self.logical(Some(xts)))
+    }
+
     fn logical(&self, cipher: Option<atlas_luks::xts::Xts>) -> LogicalVolume {
         LogicalVolume::new(
             Arc::clone(&self.0.source),

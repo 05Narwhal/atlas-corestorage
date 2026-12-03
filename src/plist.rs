@@ -287,6 +287,9 @@ impl Parser<'_> {
         }
         let text = unescape(&open.text);
         let value = match open.name {
+            Tag::Dict if open.key.is_some() => {
+                return Err(damaged(STRUCTURE, "key without a value"));
+            }
             Tag::Dict => Value::Dict(open.dict),
             Tag::Array => Value::Array(open.array),
             Tag::Key => return self.set_key(text),
