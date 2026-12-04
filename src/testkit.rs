@@ -126,7 +126,15 @@ pub fn seal(block: &mut [u8]) {
     block[0..4].copy_from_slice(&crc.to_le_bytes());
 }
 
-fn plist_block(block_type: u16, tx: u64, oid: u64, index: u64, head: &[u8], at: usize, xml: &str) -> Vec<u8> {
+fn plist_block(
+    block_type: u16,
+    tx: u64,
+    oid: u64,
+    index: u64,
+    head: &[u8],
+    at: usize,
+    xml: &str,
+) -> Vec<u8> {
     let mut body = vec![0u8; UNIT - 64];
     body[..head.len()].copy_from_slice(head);
     let mut b = block(block_type, tx, oid, index, &body);
@@ -142,7 +150,13 @@ fn b64(data: &[u8]) -> String {
 
 fn user_struct(passphrase: &str, salt: [u8; 16], iterations: u32) -> Vec<u8> {
     let mut derived = [0u8; 16];
-    pbkdf2(Hash::Sha256, passphrase.as_bytes(), &salt, iterations, &mut derived);
+    pbkdf2(
+        Hash::Sha256,
+        passphrase.as_bytes(),
+        &salt,
+        iterations,
+        &mut derived,
+    );
     let wrapped = wrap_16(&derived, &KEK);
     let mut s = vec![0u8; 284];
     s[0..4].copy_from_slice(&3u32.to_le_bytes());
@@ -167,7 +181,9 @@ fn context_xml(spec: &Spec) -> String {
     let mut users = String::new();
     for (i, p) in spec.passphrases.iter().enumerate() {
         let mut salt = [0u8; 16];
-        salt.iter_mut().enumerate().for_each(|(k, b)| *b = (i * 16 + k) as u8 ^ 0x5a);
+        salt.iter_mut()
+            .enumerate()
+            .for_each(|(k, b)| *b = (i * 16 + k) as u8 ^ 0x5a);
         let hint = if i == 0 {
             format!("<string ID=\"8\">{}</string>", spec.hint)
         } else {
@@ -247,9 +263,25 @@ pub fn transaction(spec: &Spec, tx: u64, name: &str, first_index: u64) -> Vec<Ve
         w[24..32].copy_from_slice(&LV_OID.to_le_bytes());
         out.push(w);
     } else {
-        out.push(plist_block(0x0019, tx, LV_OID, first_index + 4, &ctx_head, 944, &ctx));
+        out.push(plist_block(
+            0x0019,
+            tx,
+            LV_OID,
+            first_index + 4,
+            &ctx_head,
+            944,
+            &ctx,
+        ));
     }
-    out.push(plist_block(0x001a, tx, 0xb, first_index + 5, &info_head, 184, &info));
+    out.push(plist_block(
+        0x001a,
+        tx,
+        0xb,
+        first_index + 5,
+        &info_head,
+        184,
+        &info,
+    ));
     out.push(block(0x0011, tx, 0, first_index + 6, &[]));
     out
 }
@@ -324,7 +356,11 @@ pub fn build(spec: &Spec) -> Built {
 
     // The clear copies: a header block and the volume group descriptor.
     for (i, first) in copies.iter().enumerate() {
-        let tx = if i == 0 { newest } else { newest.saturating_sub(1).max(1) };
+        let tx = if i == 0 {
+            newest
+        } else {
+            newest.saturating_sub(1).max(1)
+        };
         let mut body = vec![0u8; UNIT - 64];
         body[156..160].copy_from_slice(&(UNIT as u32).to_le_bytes());
         let b = block(0x0011, tx, 0, 0, &body);
@@ -387,7 +423,9 @@ pub fn fuzz_open(data: &[u8]) {
         let len = lv.len();
         let mut buf = vec![0u8; 3000];
         for at in [0, 1, 511, len / 2, len.saturating_sub(1500)] {
-            let n = buf.len().min(usize::try_from(len.saturating_sub(at)).unwrap_or(0));
+            let n = buf
+                .len()
+                .min(usize::try_from(len.saturating_sub(at)).unwrap_or(0));
             let _ = lv.read_at(at, &mut buf[..n]);
         }
     }

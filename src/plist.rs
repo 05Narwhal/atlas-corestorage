@@ -76,7 +76,9 @@ impl Value {
             Self::Dict(items) => items
                 .iter()
                 .fold(1usize, |n, (_, v)| n.saturating_add(v.weight())),
-            Self::Array(items) => items.iter().fold(1usize, |n, v| n.saturating_add(v.weight())),
+            Self::Array(items) => items
+                .iter()
+                .fold(1usize, |n, v| n.saturating_add(v.weight())),
             _ => 1,
         }
     }
@@ -151,7 +153,10 @@ impl Parser<'_> {
     }
 
     fn skip_space(&mut self) {
-        while self.peek().is_some_and(|b| b.is_ascii_whitespace() || b == 0) {
+        while self
+            .peek()
+            .is_some_and(|b| b.is_ascii_whitespace() || b == 0)
+        {
             self.at = self.at.saturating_add(1);
         }
     }
@@ -194,7 +199,8 @@ impl Parser<'_> {
             .ok_or_else(|| damaged(STRUCTURE, "unterminated tag"))?;
         let inner = rest.get(1..end).unwrap_or_default();
         self.at = self.at.saturating_add(end).saturating_add(1);
-        let inner = std::str::from_utf8(inner).map_err(|_| damaged(STRUCTURE, "tag is not UTF-8"))?;
+        let inner =
+            std::str::from_utf8(inner).map_err(|_| damaged(STRUCTURE, "tag is not UTF-8"))?;
         if let Some(name) = inner.strip_prefix('/') {
             return self.close(name.trim());
         }
@@ -245,7 +251,10 @@ impl Parser<'_> {
         }
         if empty || matches!(name, "true" | "false") {
             let bool_value = name == "true";
-            let open = self.stack.pop().ok_or_else(|| damaged(STRUCTURE, "internal"))?;
+            let open = self
+                .stack
+                .pop()
+                .ok_or_else(|| damaged(STRUCTURE, "internal"))?;
             let value = match open.name {
                 Tag::Dict => Value::Dict(Vec::new()),
                 Tag::Array => Value::Array(Vec::new()),
@@ -272,7 +281,10 @@ impl Parser<'_> {
         if name == "plist" {
             return Ok(());
         }
-        let open = self.stack.pop().ok_or_else(|| damaged(STRUCTURE, "stray closing tag"))?;
+        let open = self
+            .stack
+            .pop()
+            .ok_or_else(|| damaged(STRUCTURE, "stray closing tag"))?;
         let expected = match open.name {
             Tag::Dict => "dict",
             Tag::Array => "array",

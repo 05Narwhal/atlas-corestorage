@@ -150,7 +150,10 @@ pub(crate) fn le64(buf: &[u8], at: usize) -> Option<u64> {
 /// after it.
 pub(crate) fn le48_idx(buf: &[u8], at: usize) -> Option<(u64, u16)> {
     let word = le64(buf, at)?;
-    Some((word & 0x0000_ffff_ffff_ffff, u16::try_from(word >> 48).ok()?))
+    Some((
+        word & 0x0000_ffff_ffff_ffff,
+        u16::try_from(word >> 48).ok()?,
+    ))
 }
 
 /// `buf[at..at + len]`, or `None`.

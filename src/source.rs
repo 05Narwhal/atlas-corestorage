@@ -14,7 +14,7 @@ use atlas_fs_core::io::block::{BlockSource, check_range};
 use crate::damaged;
 
 /// The most bytes read from the physical volume in one call.
-const MAX_RUN: u64 = 1 << 20;
+const MAX_RUN: u64 = 4 << 20;
 
 /// A run of the logical volume and where it is on the physical volume, in
 /// bytes.
@@ -85,8 +85,10 @@ impl LogicalVolume {
         let from = lead;
         let end = lead.saturating_add(len);
         let span = end.div_ceil(sector).saturating_mul(sector);
-        let mut tmp = vec![0u8; usize::try_from(span).map_err(|_| damaged("logical volume", "run"))?];
-        self.inner.read_at(physical.saturating_sub(from), &mut tmp)?;
+        let mut tmp =
+            vec![0u8; usize::try_from(span).map_err(|_| damaged("logical volume", "run"))?];
+        self.inner
+            .read_at(physical.saturating_sub(from), &mut tmp)?;
         decrypt(xts, first, self.sector, &mut tmp);
         let from = usize::try_from(from).map_err(|_| damaged("logical volume", "run"))?;
         let src = tmp
@@ -97,8 +99,33 @@ impl LogicalVolume {
     }
 }
 
+/// Buffers from this size up are split over threads: one core decrypts about
+/// 1.4 GB/s, a copy or a scan can use more.
+const SPLIT_FROM: usize = 512 << 10;
+/// The most threads one read uses.
+const MAX_THREADS: usize = 4;
+
 fn decrypt(xts: &Xts, first_sector: u64, sector: u32, data: &mut [u8]) {
-    let size = usize::try_from(sector).unwrap_or(512);
+    let size = usize::try_from(sector).unwrap_or(512).max(16);
+    if data.len() < SPLIT_FROM {
+        decrypt_run(xts, first_sector, size, data);
+        return;
+    }
+    let sectors = data.len().div_ceil(size);
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .clamp(1, MAX_THREADS);
+    let per = sectors.div_ceil(threads).saturating_mul(size).max(size);
+    std::thread::scope(|scope| {
+        for (i, part) in data.chunks_mut(per).enumerate() {
+            let per_part = (per.checked_div(size).unwrap_or(0)) as u64;
+            let first = first_sector.saturating_add((i as u64).saturating_mul(per_part));
+            scope.spawn(move || decrypt_run(xts, first, size, part));
+        }
+    });
+}
+
+fn decrypt_run(xts: &Xts, first_sector: u64, size: usize, data: &mut [u8]) {
     for (i, unit) in data.chunks_mut(size).enumerate() {
         xts.decrypt_sector(first_sector.saturating_add(i as u64), unit);
     }

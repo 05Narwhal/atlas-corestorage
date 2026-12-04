@@ -132,7 +132,8 @@ impl Volume {
     #[cfg(any(test, feature = "test-util"))]
     #[doc(hidden)]
     pub fn unlock_with_master(&self, master: [u8; 16]) -> Result<LogicalVolume> {
-        let xts = volume_xts(&master, &self.0.family).ok_or_else(|| damaged(STRUCTURE, "volume key"))?;
+        let xts =
+            volume_xts(&master, &self.0.family).ok_or_else(|| damaged(STRUCTURE, "volume key"))?;
         Ok(self.logical(Some(xts)))
     }
 
@@ -163,7 +164,13 @@ pub fn open_with_limits(source: Arc<dyn BlockSource>, limits: Limits) -> Result<
         .ok_or_else(|| damaged(STRUCTURE, "no list of logical volumes"))?;
     let count = u64::from(le32(&list.data, BLOCK_HEADER).unwrap_or(0));
     if count > MAX_VOLUMES {
-        return Err(out_of_range(STRUCTURE, "volume count", count, "limit", MAX_VOLUMES));
+        return Err(out_of_range(
+            STRUCTURE,
+            "volume count",
+            count,
+            "limit",
+            MAX_VOLUMES,
+        ));
     }
     let mut volumes = Vec::new();
     for i in 0..count {
@@ -192,7 +199,9 @@ fn read_header(source: &dyn BlockSource) -> Result<PvHeader> {
         Err(e) => {
             // The last block holds a copy of the header.
             let len = source.len();
-            let backup = len.checked_sub(4096).filter(|at| *at >= PV_HEADER_LEN as u64);
+            let backup = len
+                .checked_sub(4096)
+                .filter(|at| *at >= PV_HEADER_LEN as u64);
             let mut last = [0u8; PV_HEADER_LEN];
             match backup.map(|at| source.read_at(at, &mut last)) {
                 Some(Ok(())) => PvHeader::parse(&last).map_err(|_| e),
@@ -271,7 +280,9 @@ fn build_volume(
     let uuid = text("com.apple.corestorage.lv.uuid")
         .and_then(uuid_bytes)
         .unwrap_or([0; 16]);
-    let name = text("com.apple.corestorage.lv.name").unwrap_or_default().to_owned();
+    let name = text("com.apple.corestorage.lv.name")
+        .unwrap_or_default()
+        .to_owned();
     let size = info_plist
         .get("com.apple.corestorage.lv.size")
         .and_then(Value::as_u64)
@@ -329,7 +340,13 @@ fn read_segments(
         .ok_or_else(|| damaged(STRUCTURE, "no segment map"))?;
     let count = u64::from(le32(&obj.data, BLOCK_HEADER).unwrap_or(0));
     if count == 0 || count > MAX_SEGMENTS {
-        return Err(out_of_range(STRUCTURE, "segment count", count, "limit", MAX_SEGMENTS));
+        return Err(out_of_range(
+            STRUCTURE,
+            "segment count",
+            count,
+            "limit",
+            MAX_SEGMENTS,
+        ));
     }
     let bs = u64::from(header.block_size);
     let mut out: Vec<Segment> = Vec::new();
@@ -344,7 +361,9 @@ fn read_segments(
         let (pv_block, pv_index) = le48_idx(&obj.data, at.saturating_add(32))
             .ok_or_else(|| damaged(STRUCTURE, "segment map runs past its block"))?;
         if pv_index != 0 {
-            return Err(Error::unsupported("a volume that spans several physical volumes"));
+            return Err(Error::unsupported(
+                "a volume that spans several physical volumes",
+            ));
         }
         let over = || bad_field(STRUCTURE, "segment", i);
         let logical = lv_block.checked_mul(bs).ok_or_else(over)?;
@@ -352,9 +371,18 @@ fn read_segments(
         let physical = pv_block.checked_mul(bs).ok_or_else(over)?;
         let end = physical.checked_add(len).ok_or_else(over)?;
         if len == 0 || end > pv_len || logical.checked_add(len).is_none() {
-            return Err(out_of_range(STRUCTURE, "segment end", end, "volume size", pv_len));
+            return Err(out_of_range(
+                STRUCTURE,
+                "segment end",
+                end,
+                "volume size",
+                pv_len,
+            ));
         }
-        if out.last().is_some_and(|p| p.logical.saturating_add(p.len) > logical) {
+        if out
+            .last()
+            .is_some_and(|p| p.logical.saturating_add(p.len) > logical)
+        {
             return Err(damaged(STRUCTURE, "segments overlap or are out of order"));
         }
         out.push(Segment {
@@ -364,7 +392,10 @@ fn read_segments(
         });
     }
     if out.first().is_none_or(|s| s.logical != 0) || lv_size == 0 {
-        return Err(damaged(STRUCTURE, "the segment map does not start the volume"));
+        return Err(damaged(
+            STRUCTURE,
+            "the segment map does not start the volume",
+        ));
     }
     Ok(out)
 }

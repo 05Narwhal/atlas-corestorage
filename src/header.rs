@@ -72,11 +72,19 @@ impl PvHeader {
         }
         let checksum_kind = le32(h, 90).unwrap_or(0);
         if checksum_kind != 1 {
-            return Err(bad_field(STRUCTURE, "checksum algorithm", checksum_kind.into()));
+            return Err(bad_field(
+                STRUCTURE,
+                "checksum algorithm",
+                checksum_kind.into(),
+            ));
         }
         let bytes_per_sector = le32(h, 48).unwrap_or(0);
         if !(512..=65536).contains(&bytes_per_sector) || !bytes_per_sector.is_power_of_two() {
-            return Err(bad_field(STRUCTURE, "bytes per sector", bytes_per_sector.into()));
+            return Err(bad_field(
+                STRUCTURE,
+                "bytes per sector",
+                bytes_per_sector.into(),
+            ));
         }
         let block_size = le32(h, 96).unwrap_or(0);
         if !(512..=(1 << 20)).contains(&block_size) || !block_size.is_power_of_two() {
@@ -113,7 +121,11 @@ impl PvHeader {
                 key_data.copy_from_slice(k);
             }
         } else if key_size != 0 || method != 0 {
-            return Err(crate::bad_field(STRUCTURE, "encryption method", method.into()));
+            return Err(crate::bad_field(
+                STRUCTURE,
+                "encryption method",
+                method.into(),
+            ));
         }
         Ok(Self {
             bytes_per_sector,

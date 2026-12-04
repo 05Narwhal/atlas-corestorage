@@ -78,7 +78,9 @@ impl Log {
 
     /// Every object of `block_type`.
     pub fn of_type(&self, block_type: u16) -> impl Iterator<Item = &Object> {
-        self.objects.iter().filter(move |o| o.block_type == block_type)
+        self.objects
+            .iter()
+            .filter(move |o| o.block_type == block_type)
     }
 }
 
@@ -152,7 +154,12 @@ fn read_area(source: &dyn BlockSource, pv: &PvHeader, start: u64) -> Result<Area
         ));
     }
     let mut desc = [0u8; 64];
-    source.read_at(start.checked_add(at64).ok_or_else(|| damaged(STRUCTURE, "overflow"))?, &mut desc)?;
+    source.read_at(
+        start
+            .checked_add(at64)
+            .ok_or_else(|| damaged(STRUCTURE, "overflow"))?,
+        &mut desc,
+    )?;
     let blocks = le64(&desc, 8).unwrap_or(0);
     let (primary, primary_pv) = le48_idx(&desc, 32).unwrap_or((0, 0));
     let (secondary, secondary_pv) = le48_idx(&desc, 40).unwrap_or((0, 0));
@@ -164,7 +171,15 @@ fn read_area(source: &dyn BlockSource, pv: &PvHeader, start: u64) -> Result<Area
     let bytes = blocks
         .checked_mul(u64::from(pv.block_size))
         .filter(|b| *b > 0 && *b <= MAX_AREA && b.is_multiple_of(META_BLOCK as u64))
-        .ok_or_else(|| out_of_range(STRUCTURE, "encrypted metadata blocks", blocks, "limit", MAX_AREA))?;
+        .ok_or_else(|| {
+            out_of_range(
+                STRUCTURE,
+                "encrypted metadata blocks",
+                blocks,
+                "limit",
+                MAX_AREA,
+            )
+        })?;
     let total = source.len();
     let fits = |first: u64| {
         first
@@ -173,7 +188,13 @@ fn read_area(source: &dyn BlockSource, pv: &PvHeader, start: u64) -> Result<Area
             .is_some_and(|end| end <= total)
     };
     if !fits(primary) {
-        return Err(out_of_range(STRUCTURE, "encrypted metadata block", primary, "volume size", total));
+        return Err(out_of_range(
+            STRUCTURE,
+            "encrypted metadata block",
+            primary,
+            "volume size",
+            total,
+        ));
     }
     Ok(Area {
         primary,
@@ -239,8 +260,15 @@ fn scan(
     let mut unit_no = 0u64;
     while done < total {
         let want = usize::try_from(total.saturating_sub(done)).map_or(RUN, |n| n.min(RUN));
-        let run = buf.get_mut(..want).ok_or_else(|| damaged(STRUCTURE, "run"))?;
-        source.read_bulk(start.checked_add(done).ok_or_else(|| damaged(STRUCTURE, "overflow"))?, run)?;
+        let run = buf
+            .get_mut(..want)
+            .ok_or_else(|| damaged(STRUCTURE, "run"))?;
+        source.read_bulk(
+            start
+                .checked_add(done)
+                .ok_or_else(|| damaged(STRUCTURE, "overflow"))?,
+            run,
+        )?;
         for unit in run.as_chunks_mut::<META_BLOCK>().0 {
             let this = unit_no;
             unit_no = unit_no.saturating_add(1);
@@ -288,7 +316,11 @@ fn keep_wiped(objects: &mut Vec<Object>, unit: &[u8], tx: u64) {
     else {
         return;
     };
-    if matches!(block_type, TYPE_CONTEXT | TYPE_CHAIN) && oid != 0 && btx <= tx && objects.len() < MAX_OBJECTS {
+    if matches!(block_type, TYPE_CONTEXT | TYPE_CHAIN)
+        && oid != 0
+        && btx <= tx
+        && objects.len() < MAX_OBJECTS
+    {
         put(
             objects,
             Object {
@@ -339,7 +371,10 @@ fn check_areas(objects: &[Object], primary: u64, blocks: u64) -> Result<()> {
         };
         if le64(&table.data, at.saturating_add(16)) == Some(AREA_ENCRYPTED_METADATA)
             && le64(&table.data, at.saturating_add(24)) == Some(0)
-            && let (Some(b), Some(n)) = (le64(&table.data, at), le64(&table.data, at.saturating_add(8)))
+            && let (Some(b), Some(n)) = (
+                le64(&table.data, at),
+                le64(&table.data, at.saturating_add(8)),
+            )
         {
             seen.push((b, n));
         }

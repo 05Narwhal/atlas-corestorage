@@ -210,7 +210,13 @@ pub(crate) fn unlock_master(
             }
             budget = budget.saturating_sub(cost);
             let mut derived = Zeroizing::new([0u8; 16]);
-            pbkdf2(Hash::Sha256, &spelling, &user.salt, user.iterations, &mut *derived);
+            pbkdf2(
+                Hash::Sha256,
+                &spelling,
+                &user.salt,
+                user.iterations,
+                &mut *derived,
+            );
             let Some(kek) = unwrap_16(&*derived, &user.wrapped_kek) else {
                 continue;
             };

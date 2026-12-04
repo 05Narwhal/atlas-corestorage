@@ -33,32 +33,93 @@ fn same_bytes(lv: &dyn BlockSource, reference: &Path) {
 #[test]
 #[ignore = "needs the FileVault 2 sample"]
 fn file_vault_sample_unlocks_and_matches_libfvde() {
-    let src = Arc::new(FileSource::open(Path::new(&format!("{ROOT}/images/corestorage/fvde-pv.raw"))).unwrap());
+    let src = Arc::new(
+        FileSource::open(Path::new(&format!("{ROOT}/images/corestorage/fvde-pv.raw"))).unwrap(),
+    );
     let cs = open(src).unwrap();
     assert_eq!(cs.volumes().len(), 1);
     let v = &cs.volumes()[0];
     assert_eq!(v.name(), "TestLV");
     assert_eq!(v.kind(), &VolumeKind::Encrypted);
     assert_eq!(v.size(), 160 << 20);
-    assert!(matches!(v.unlock("wrong"), Err(atlas_fs_core::error::Error::WrongPassword)));
+    assert!(matches!(
+        v.unlock("wrong"),
+        Err(atlas_fs_core::error::Error::WrongPassword)
+    ));
     let lv = v.unlock("fvde-TEST").unwrap();
     let mut sig = [0u8; 2];
     lv.read_at(1024, &mut sig).unwrap();
     assert_eq!(&sig, b"H+");
-    same_bytes(&lv, Path::new(&format!("{ROOT}/images/corestorage/fvde-lv.ref")));
+    same_bytes(
+        &lv,
+        Path::new(&format!("{ROOT}/images/corestorage/fvde-lv.ref")),
+    );
+}
+
+/// One run on this PC (release): `cargo test --release --lib read_throughput -- --ignored --nocapture`.
+#[test]
+#[allow(clippy::print_stderr)]
+#[ignore = "timing; needs the FileVault 2 sample"]
+fn read_throughput() {
+    let src = Arc::new(
+        FileSource::open(Path::new(&format!("{ROOT}/images/corestorage/fvde-pv.raw"))).unwrap(),
+    );
+    let cs = open(src).unwrap();
+    let lv = cs.volumes()[0].unlock("fvde-TEST").unwrap();
+    let mut buf = vec![0u8; 8 << 20];
+    // The same bytes without decrypting: the disk and the copy alone.
+    let raw =
+        FileSource::open(Path::new(&format!("{ROOT}/images/corestorage/fvde-pv.raw"))).unwrap();
+    for round in 0..2 {
+        let start = std::time::Instant::now();
+        let mut at = 0u64;
+        while at < lv.len() {
+            let n = buf.len().min((lv.len() - at) as usize);
+            raw.read_at(0x4000 * 4096 + at, &mut buf[..n]).unwrap();
+            at += n as u64;
+        }
+        let secs = start.elapsed().as_secs_f64();
+        eprintln!(
+            "raw round {round}: {:.0} MiB/s",
+            (lv.len() >> 20) as f64 / secs
+        );
+    }
+    for round in 0..3 {
+        let start = std::time::Instant::now();
+        let mut at = 0u64;
+        while at < lv.len() {
+            let n = buf.len().min((lv.len() - at) as usize);
+            lv.read_at(at, &mut buf[..n]).unwrap();
+            at += n as u64;
+        }
+        let secs = start.elapsed().as_secs_f64();
+        eprintln!(
+            "round {round}: {} MiB in {secs:.3} s = {:.0} MiB/s",
+            lv.len() >> 20,
+            (lv.len() >> 20) as f64 / secs
+        );
+    }
 }
 
 #[test]
 #[ignore = "needs the unencrypted Core Storage sample"]
 fn plain_sample_opens_and_matches_libfvde() {
-    let src = Arc::new(FileSource::open(Path::new(&format!("{ROOT}/samples/dfvfs-cs_single_volume/cs_single_volume.raw"))).unwrap());
+    let src = Arc::new(
+        FileSource::open(Path::new(&format!(
+            "{ROOT}/samples/dfvfs-cs_single_volume/cs_single_volume.raw"
+        )))
+        .unwrap(),
+    );
     let cs = open(src).unwrap();
     let v = &cs.volumes()[0];
     assert_eq!(v.name(), "test_logical_volume");
     assert_eq!(v.kind(), &VolumeKind::Plain);
     let lv = v.open_plain().unwrap();
     assert!(!lv.is_encrypted());
-    same_bytes(&lv, Path::new(&format!("{ROOT}/images/corestorage/plain-lv.ref")));
+    same_bytes(
+        &lv,
+        Path::new(&format!("{ROOT}/images/corestorage/plain-lv.ref")),
+    );
 }
 
 mod synthetic {
@@ -117,7 +178,14 @@ mod synthetic {
         assert!(lv.is_encrypted());
         assert_eq!(all_bytes(&lv), built.plain);
         // Ranges that start and end inside a sector, across sectors and blocks.
-        for (offset, len) in [(1, 1), (511, 2), (100, 5000), (4095, 3), (7, 40_000), (262_000, 144)] {
+        for (offset, len) in [
+            (1, 1),
+            (511, 2),
+            (100, 5000),
+            (4095, 3),
+            (7, 40_000),
+            (262_000, 144),
+        ] {
             let mut got = vec![0u8; len];
             lv.read_at(offset, &mut got).unwrap();
             assert_eq!(got, built.plain[offset as usize..offset as usize + len]);
@@ -136,10 +204,18 @@ mod synthetic {
         let built = build(&spec);
         let cs = open(mem(built.image)).unwrap();
         let v = &cs.volumes()[0];
-        for ok in ["alpha", "ABCD-EFGH-IJKL-MNOP-QRST-UVWX", "ABCDEFGHIJKLMNOPQRSTUVWX"] {
+        for ok in [
+            "alpha",
+            "ABCD-EFGH-IJKL-MNOP-QRST-UVWX",
+            "ABCDEFGHIJKLMNOPQRSTUVWX",
+        ] {
             assert!(v.unlock(ok).is_ok(), "{ok}");
         }
-        for bad in ["abcd-efgh-ijkl-mnop-qrst-uvwx", "ABCD-EFGH-IJKL-MNOP-QRST", "alph"] {
+        for bad in [
+            "abcd-efgh-ijkl-mnop-qrst-uvwx",
+            "ABCD-EFGH-IJKL-MNOP-QRST",
+            "alph",
+        ] {
             assert!(matches!(v.unlock(bad), Err(Error::WrongPassword)), "{bad}");
         }
         // Another user with a hint of its own: the first one's hint is shown.
@@ -226,21 +302,27 @@ mod synthetic {
             ..Spec::default()
         };
         let cs = open(mem(build(&converting).image)).unwrap();
-        assert!(matches!(cs.volumes()[0].kind(), VolumeKind::Unsupported(w) if w.contains("converted")));
+        assert!(
+            matches!(cs.volumes()[0].kind(), VolumeKind::Unsupported(w) if w.contains("converted"))
+        );
 
         let boot = Spec {
             boot_extents: 5,
             ..Spec::default()
         };
         let cs = open(mem(build(&boot).image)).unwrap();
-        assert!(matches!(cs.volumes()[0].kind(), VolumeKind::Unsupported(w) if w.contains("0x0505")));
+        assert!(
+            matches!(cs.volumes()[0].kind(), VolumeKind::Unsupported(w) if w.contains("0x0505"))
+        );
 
         let other_disk = Spec {
             segment_pv_index: 1,
             ..Spec::default()
         };
         let cs = open(mem(build(&other_disk).image)).unwrap();
-        assert!(matches!(cs.volumes()[0].kind(), VolumeKind::Unsupported(w) if w.contains("several")));
+        assert!(
+            matches!(cs.volumes()[0].kind(), VolumeKind::Unsupported(w) if w.contains("several"))
+        );
         assert!(matches!(
             cs.volumes()[0].unlock("correct horse"),
             Err(Error::Unsupported(_))
@@ -269,7 +351,10 @@ mod synthetic {
         };
         let cs = crate::open_with_limits(mem(built.image), limits).unwrap();
         // Two spellings of a 13-character key: one derivation fits, a second does not.
-        assert!(matches!(cs.volumes()[0].unlock("wrong"), Err(Error::WrongPassword)));
+        assert!(matches!(
+            cs.volumes()[0].unlock("wrong"),
+            Err(Error::WrongPassword)
+        ));
     }
 
     /// Flips every byte of the header and the clear copies, and a spread of
@@ -393,7 +478,11 @@ mod synthetic {
             b"<dict><key>a</key><string>\xff</string></dict>",
             b"<dict",
         ] {
-            assert!(plist::parse(bad).is_err(), "{:?}", String::from_utf8_lossy(bad));
+            assert!(
+                plist::parse(bad).is_err(),
+                "{:?}",
+                String::from_utf8_lossy(bad)
+            );
         }
         // Deep nesting and a reference that doubles at every level.
         let deep = "<array>".repeat(100);
