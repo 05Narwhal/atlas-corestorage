@@ -421,7 +421,7 @@ mod synthetic {
                 physical: DATA * b,
             },
         ];
-        let lv = LogicalVolume::new(src, segs, 16 * b, 512, None);
+        let lv = LogicalVolume::new(src, segs, 16 * b, 512, None, None);
         let mut one = [0u8; 16];
         lv.read_at(0, &mut one).unwrap();
         // Across the end of the first segment into the hole.

@@ -80,12 +80,17 @@ mod volume;
 pub mod testkit;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod write_tests;
 
 pub use header::{PvHeader, is_core_storage};
 pub use keys::Limits;
 pub use mount::{Mounter, mount};
 pub use source::LogicalVolume;
-pub use volume::{CoreStorage, Volume, VolumeKind, open, open_with_limits};
+pub use volume::{
+    CoreStorage, Volume, VolumeKind, open, open_with_limits, open_writable,
+    open_writable_with_limits,
+};
 
 /// A damaged-structure error for `structure`, with no location.
 pub(crate) fn corrupt(structure: &'static str, kind: CorruptKind) -> Error {

@@ -12,6 +12,8 @@ let storage = atlas_corestorage::open(source)?;
 let volume = &storage.volumes()[0];
 let bytes = volume.unlock("passphrase")?; // a BlockSource over the decrypted volume
 println!("{} bytes", bytes.len());
+// For writing: open the physical volume with `open_writable(target)` (an
+// `Arc<dyn BlockTarget>`) and use `volume.unlock_writable("passphrase")?`.
 # Ok::<(), atlas_fs_core::error::Error>(())
 ```
 
@@ -23,8 +25,9 @@ println!("{} bytes", bytes.len());
 | Logical volumes | name, size, family UUID, segment map (logical to physical blocks), one physical volume |
 | Keys | passphrase users (PBKDF2-HMAC-SHA256, AES key wrap), recovery key as typed or with its dashes added or removed |
 | Reading | decrypts 512-byte sectors (the header's sector size) with AES-XTS-128 as they are read; unencrypted volumes pass straight through |
+| Writing | `open_writable` and `Volume::unlock_writable` give a `BlockTarget` that encrypts as it writes (the HFS+ writer runs on it unchanged), inside the extents the volume already maps; a range the map does not cover is refused before anything is written, and the physical volume's metadata is never touched |
 
-Not supported (each is reported with a clear message and the other volumes still open): volumes whose keys are in `EncryptedRoot.plist.wipekey` on the Recovery HD, compressed or chained encryption contexts, a conversion in progress, volume groups of several disks (Fusion Drives), the `0x0505` extent table of boot volumes. Nothing is written yet.
+Not supported (each is reported with a clear message and the other volumes still open): volumes whose keys are in `EncryptedRoot.plist.wipekey` on the Recovery HD, compressed or chained encryption contexts, a conversion in progress, volume groups of several disks (Fusion Drives), the `0x0505` extent table of boot volumes. Writing never maps new space or changes the metadata: a volume whose map has holes, reaches into the format's own metadata or overlaps another volume is not written at all.
 
 ## Safety on hostile input
 

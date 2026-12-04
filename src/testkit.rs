@@ -62,6 +62,9 @@ pub struct Spec {
     pub boot_extents: u64,
     /// Physical volume index of the segment.
     pub segment_pv_index: u16,
+    /// What the logical volume holds, from its first byte (zeros after it);
+    /// empty: a pattern that differs in every sector.
+    pub payload: Vec<u8>,
 }
 
 impl Default for Spec {
@@ -78,6 +81,7 @@ impl Default for Spec {
             conversion: "NoConversion".into(),
             boot_extents: 0,
             segment_pv_index: 0,
+            payload: Vec::new(),
         }
     }
 }
@@ -376,7 +380,15 @@ pub fn build(spec: &Spec) -> Built {
     let lv_key = volume_xts(&MASTER, &FAMILY_UUID).unwrap();
     let mut plain = Vec::with_capacity(spec.lv_blocks as usize * BLOCK);
     for n in 0..spec.lv_blocks * 8 {
-        let mut s = pattern(n);
+        let mut s = if spec.payload.is_empty() {
+            pattern(n)
+        } else {
+            let mut sector = [0u8; 512];
+            let from = (n as usize * 512).min(spec.payload.len());
+            let to = (from + 512).min(spec.payload.len());
+            sector[..to - from].copy_from_slice(&spec.payload[from..to]);
+            sector
+        };
         plain.extend_from_slice(&s);
         if spec.encrypted {
             lv_key.encrypt_with_tweak(tweak_of(n), &mut s);
@@ -458,4 +470,81 @@ pub fn seeds() -> Vec<(&'static str, Vec<u8>)> {
             .image,
         ),
     ]
+}
+
+/// Entry point of the `write` fuzz target: opens `data` as a physical volume
+/// for writing, unlocks its volumes with the master key of [`build`] and
+/// writes through them. A write that lands outside the volume's own extent
+/// (the format's metadata, another volume) panics, which is the finding; so
+/// does a successful write that does not read back.
+pub fn fuzz_write(data: &[u8]) {
+    use atlas_fs_core::io::block::{BlockSource, BlockTarget, MemTarget};
+    use std::sync::{Arc, Mutex};
+
+    /// A target that checks every write against the ranges the volume says
+    /// are its own metadata.
+    struct Guard {
+        inner: MemTarget,
+        protected: Mutex<Vec<(u64, u64)>>,
+    }
+    impl BlockSource for Guard {
+        fn len(&self) -> u64 {
+            self.inner.len()
+        }
+        fn sector_size(&self) -> u32 {
+            512
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> atlas_fs_core::error::Result<()> {
+            self.inner.read_at(offset, buf)
+        }
+    }
+    impl BlockTarget for Guard {
+        fn write_at(&self, offset: u64, buf: &[u8]) -> atlas_fs_core::error::Result<()> {
+            let end = offset.saturating_add(buf.len() as u64);
+            for (s, l) in self.protected.lock().unwrap().iter() {
+                assert!(
+                    end <= *s || offset >= s.saturating_add(*l),
+                    "a write at {offset} of {} bytes reaches the metadata at {s}",
+                    buf.len()
+                );
+            }
+            self.inner.write_at(offset, buf)
+        }
+        fn flush(&self) -> atlas_fs_core::error::Result<()> {
+            Ok(())
+        }
+    }
+    let guard = Arc::new(Guard {
+        inner: MemTarget::new(data.to_vec()),
+        protected: Mutex::new(Vec::new()),
+    });
+    let Ok(cs) = crate::open_writable(guard.clone()) else {
+        return;
+    };
+    *guard.protected.lock().unwrap() = cs.metadata_ranges().to_vec();
+    let mut state = data.iter().take(64).fold(0x9e37_79b9u64, |a, b| {
+        a.rotate_left(5) ^ u64::from(*b).wrapping_mul(0x100_0000_01b3)
+    }) | 1;
+    for v in cs.volumes() {
+        let lv = match v.kind() {
+            crate::VolumeKind::Plain => v.open_plain_writable(),
+            crate::VolumeKind::Encrypted => v.unlock_writable_with_master(MASTER),
+            crate::VolumeKind::Unsupported(_) => continue,
+        };
+        let Ok(lv) = lv else { continue };
+        let len = lv.len();
+        for _ in 0..6 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let n = usize::try_from(state % 5000).unwrap_or(0) + 1;
+            let at = (state >> 20) % len.saturating_add(100).max(1);
+            let bytes = vec![(state >> 40) as u8; n];
+            if lv.write_at(at, &bytes).is_ok() {
+                let mut back = vec![0u8; n];
+                lv.read_at(at, &mut back).unwrap();
+                assert!(back == bytes, "a write at {at} does not read back");
+            }
+        }
+    }
 }

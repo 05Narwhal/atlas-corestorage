@@ -58,6 +58,11 @@ pub(crate) struct Object {
 pub(crate) struct Log {
     pub committed: u64,
     objects: Vec<Object>,
+    /// The encrypted metadata areas (the primary and the copy), as byte
+    /// `(start, length)` on the physical volume.
+    pub meta_areas: Vec<(u64, u64)>,
+    /// Every extent the `0x0405` table names: block, block count, owner.
+    pub table: Vec<(u64, u64, u64)>,
 }
 
 impl Log {
@@ -213,9 +218,16 @@ fn try_copy(source: &dyn BlockSource, pv: &PvHeader, tx: u64, start: u64) -> Res
         match scan(source, pv, &key, first, area.blocks, tx) {
             Ok(objects) => {
                 check_areas(&objects, area.primary, area.blocks)?;
+                let bs = u64::from(pv.block_size);
+                let len = area.blocks.saturating_mul(bs);
+                let mut meta_areas = vec![(area.primary.saturating_mul(bs), len)];
+                meta_areas.extend(area.secondary.map(|s| (s.saturating_mul(bs), len)));
+                let table = area_table(&objects);
                 return Ok(Log {
                     committed: tx,
                     objects,
+                    meta_areas,
+                    table,
                 });
             }
             Err(e @ (Error::Io { .. } | Error::AccessDenied { .. })) => return Err(e),
@@ -347,6 +359,36 @@ fn put(objects: &mut Vec<Object>, new: Object) {
         }
         None => objects.push(new),
     }
+}
+
+/// The extents of the newest `0x0405` table: block, block count, owner.
+fn area_table(objects: &[Object]) -> Vec<(u64, u64, u64)> {
+    let Some(table) = objects
+        .iter()
+        .filter(|o| o.block_type == TYPE_AREAS)
+        .max_by_key(|o| o.tx)
+    else {
+        return Vec::new();
+    };
+    let count = le32(&table.data, BLOCK_HEADER).unwrap_or(0);
+    let mut out = Vec::new();
+    for i in 0..u64::from(count).min(330) {
+        let Some(at) = i
+            .checked_mul(48)
+            .and_then(|o| o.checked_add(TABLE_AT))
+            .and_then(|o| usize::try_from(o).ok())
+        else {
+            break;
+        };
+        if let (Some(b), Some(n), Some(owner)) = (
+            le64(&table.data, at),
+            le64(&table.data, at.saturating_add(8)),
+            le64(&table.data, at.saturating_add(16)),
+        ) {
+            out.push((b, n, owner));
+        }
+    }
+    out
 }
 
 /// The `0x0405` table names the encrypted metadata too; when it names exactly

@@ -14,7 +14,7 @@ use crate::plist::{self, Value, uuid_bytes};
 use crate::source::{LogicalVolume, Segment};
 use crate::{bad_field, damaged, le32, le48_idx, le64, out_of_range};
 use atlas_fs_core::error::{Error, Result};
-use atlas_fs_core::io::block::BlockSource;
+use atlas_fs_core::io::block::{BlockSource, BlockTarget};
 
 const STRUCTURE: &str = "Core Storage logical volume";
 
@@ -39,6 +39,7 @@ pub struct CoreStorage {
     header: PvHeader,
     committed: u64,
     volumes: Vec<Volume>,
+    protected: Vec<(u64, u64)>,
 }
 
 impl CoreStorage {
@@ -56,6 +57,14 @@ impl CoreStorage {
     pub fn volumes(&self) -> &[Volume] {
         &self.volumes
     }
+
+    /// The byte ranges `(start, length)` of the physical volume that belong to
+    /// the format itself: the header and its copy, the clear metadata copies
+    /// and the encrypted metadata. A volume whose map reaches into one is
+    /// never written.
+    pub fn metadata_ranges(&self) -> &[(u64, u64)] {
+        &self.protected
+    }
 }
 
 /// One logical volume. Holds no secret; cheap to clone.
@@ -64,6 +73,11 @@ pub struct Volume(Arc<Inner>);
 
 struct Inner {
     source: Arc<dyn BlockSource>,
+    /// The same bytes as `source`, when the physical volume was opened for
+    /// writing.
+    target: Option<Arc<dyn BlockTarget>>,
+    /// Why this volume is not written, when it was opened for writing.
+    refusal: Option<String>,
     name: String,
     uuid: [u8; 16],
     family: [u8; 16],
@@ -111,6 +125,47 @@ impl Volume {
         }
     }
 
+    /// Why this volume cannot be written: `None` when the physical volume was
+    /// opened with [`open_writable`] and the volume's map is safe to write
+    /// through (see [`open_writable`] for what is checked).
+    pub fn write_refusal(&self) -> Option<String> {
+        if self.0.target.is_none() {
+            return Some("the volume was opened for reading only".into());
+        }
+        match (&self.0.kind, &self.0.refusal) {
+            (VolumeKind::Unsupported(why), _) => Some(why.clone()),
+            (_, why) => why.clone(),
+        }
+    }
+
+    /// [`Self::open_plain`] for writing. [`Error::ReadOnly`] with the reason
+    /// when [`Self::write_refusal`] says one.
+    pub fn open_plain_writable(&self) -> Result<LogicalVolume> {
+        if let Some(reason) = self.write_refusal() {
+            return Err(Error::ReadOnly {
+                reason: reason.into(),
+            });
+        }
+        self.open_plain().map(|lv| self.with_target(lv))
+    }
+
+    /// [`Self::unlock`] for writing: the volume's decrypted bytes as a
+    /// [`BlockTarget`] that encrypts as it writes. [`Error::ReadOnly`] with the
+    /// reason when [`Self::write_refusal`] says one. Nothing is written.
+    pub fn unlock_writable(&self, secret: &str) -> Result<LogicalVolume> {
+        if let Some(reason) = self.write_refusal() {
+            return Err(Error::ReadOnly {
+                reason: reason.into(),
+            });
+        }
+        self.unlock(secret).map(|lv| self.with_target(lv))
+    }
+
+    fn with_target(&self, mut lv: LogicalVolume) -> LogicalVolume {
+        lv.set_target(self.0.target.clone());
+        lv
+    }
+
     /// The volume's decrypted bytes, when `secret` (a passphrase, or a
     /// recovery key with or without its dashes) opens it. The secret and every
     /// key made on the way are wiped before this returns, except the key
@@ -126,6 +181,19 @@ impl Volume {
                 Ok(self.logical(Some(xts)))
             }
         }
+    }
+
+    /// [`Self::unlock_with_master`] for writing (the fuzz target's way).
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
+    pub fn unlock_writable_with_master(&self, master: [u8; 16]) -> Result<LogicalVolume> {
+        if let Some(reason) = self.write_refusal() {
+            return Err(Error::ReadOnly {
+                reason: reason.into(),
+            });
+        }
+        self.unlock_with_master(master)
+            .map(|lv| self.with_target(lv))
     }
 
     /// Unlocks with a known master key (the fuzz target's way past PBKDF2).
@@ -144,6 +212,7 @@ impl Volume {
             self.0.size,
             self.0.sector,
             cipher,
+            None,
         )
     }
 }
@@ -157,6 +226,35 @@ pub fn open(source: Arc<dyn BlockSource>) -> Result<CoreStorage> {
 /// logical volumes in it. A logical volume that cannot be read is listed as
 /// [`VolumeKind::Unsupported`]; a damaged header or log is an error.
 pub fn open_with_limits(source: Arc<dyn BlockSource>, limits: Limits) -> Result<CoreStorage> {
+    open_any(source, None, limits)
+}
+
+/// [`open`] for a physical volume that may be written. The volumes give
+/// writable sources ([`Volume::unlock_writable`]) only when their map is safe
+/// to write through: it covers the whole volume, no segment of it overlaps
+/// the format's own metadata (the header and its copy, the clear metadata
+/// copies, the encrypted metadata) or a segment of any other logical volume,
+/// and the block size is a whole number of sectors. Writes never change the
+/// map or any metadata: a range the map does not cover is refused (mapping
+/// new space is not built), so the physical volume's metadata stays as it is.
+pub fn open_writable(target: Arc<dyn BlockTarget>) -> Result<CoreStorage> {
+    open_writable_with_limits(target, Limits::default())
+}
+
+/// [`open_writable`] with other key-stretch [`Limits`].
+pub fn open_writable_with_limits(
+    target: Arc<dyn BlockTarget>,
+    limits: Limits,
+) -> Result<CoreStorage> {
+    let source: Arc<dyn BlockSource> = target.clone();
+    open_any(source, Some(target), limits)
+}
+
+fn open_any(
+    source: Arc<dyn BlockSource>,
+    target: Option<Arc<dyn BlockTarget>>,
+    limits: Limits,
+) -> Result<CoreStorage> {
     let header = read_header(&*source)?;
     let log = log::load(&*source, &header)?;
     let list = log
@@ -172,7 +270,7 @@ pub fn open_with_limits(source: Arc<dyn BlockSource>, limits: Limits) -> Result<
             MAX_VOLUMES,
         ));
     }
-    let mut volumes = Vec::new();
+    let mut inners = Vec::new();
     for i in 0..count {
         let oid = usize::try_from(i)
             .ok()
@@ -182,13 +280,111 @@ pub fn open_with_limits(source: Arc<dyn BlockSource>, limits: Limits) -> Result<
         let Some(oid) = oid else {
             return Err(damaged(STRUCTURE, "volume list runs past its block"));
         };
-        volumes.push(read_volume(&source, &header, &log, oid, limits));
+        inners.push(read_volume(&source, &header, &log, oid, limits));
+    }
+    let protected = protected_ranges(&header, &log, source.len());
+    if target.is_some() {
+        let all: Vec<(u64, u64)> = inners
+            .iter()
+            .flat_map(|v| v.segments.iter().map(|s| (s.physical, s.len)))
+            .collect();
+        for v in &mut inners {
+            v.target = target.clone();
+            v.refusal = write_refusal(v, &header, &protected, &all);
+        }
     }
     Ok(CoreStorage {
         header,
         committed: log.committed,
-        volumes,
+        volumes: inners.into_iter().map(|v| Volume(Arc::new(v))).collect(),
+        protected,
     })
+}
+
+/// What belongs to the format on the physical volume, `(start, length)`.
+fn protected_ranges(header: &PvHeader, log: &Log, pv_len: u64) -> Vec<(u64, u64)> {
+    let bs = u64::from(header.block_size);
+    let mut out = vec![
+        (0, bs),
+        // The copy of the header in the last block.
+        (pv_len.saturating_sub(4096), 4096),
+    ];
+    for &block in &header.metadata_blocks {
+        out.push((block.saturating_mul(bs), u64::from(header.metadata_size)));
+    }
+    out.extend(log.meta_areas.iter().copied());
+    // The `0x0405` table owns the same ranges under small negative owners
+    // (-4 header, -5 clear copies, -3 encrypted metadata); a logical volume's
+    // extents carry its own id.
+    for &(block, count, owner) in &log.table {
+        if owner >= u64::MAX.saturating_sub(15) {
+            out.push((block.saturating_mul(bs), count.saturating_mul(bs)));
+        }
+    }
+    out
+}
+
+/// Why a volume must not be written through its map, if it must not.
+fn write_refusal(
+    v: &Inner,
+    header: &PvHeader,
+    protected: &[(u64, u64)],
+    all: &[(u64, u64)],
+) -> Option<String> {
+    if matches!(v.kind, VolumeKind::Unsupported(_)) {
+        return None; // The kind says why.
+    }
+    refusal_of(
+        &v.segments,
+        v.size,
+        header.block_size,
+        header.bytes_per_sector,
+        protected,
+        all,
+    )
+}
+
+/// The checks behind [`Volume::write_refusal`]: `segments` are the volume's
+/// map, `protected` what belongs to the format, `all` every segment of every
+/// volume (this volume's included), as `(physical start, length)`.
+pub(crate) fn refusal_of(
+    segments: &[Segment],
+    size: u64,
+    block_size: u32,
+    sector: u32,
+    protected: &[(u64, u64)],
+    all: &[(u64, u64)],
+) -> Option<String> {
+    if sector == 0 || !block_size.is_multiple_of(sector) {
+        return Some("the blocks are not a whole number of sectors".into());
+    }
+    let mut covered = 0u64;
+    for s in segments {
+        if s.logical != covered {
+            break;
+        }
+        covered = covered.saturating_add(s.len);
+    }
+    if covered < size {
+        return Some(
+            "part of this volume is not mapped to disk yet, and Disk Atlas does not map new space"
+                .into(),
+        );
+    }
+    let overlaps = |a: (u64, u64), b: (u64, u64)| {
+        a.0 < b.0.saturating_add(b.1) && b.0 < a.0.saturating_add(a.1)
+    };
+    for s in segments {
+        let seg = (s.physical, s.len);
+        if protected.iter().any(|p| overlaps(seg, *p)) {
+            return Some("the volume's map points into the physical volume's own metadata".into());
+        }
+        // Every segment overlaps itself once.
+        if all.iter().filter(|o| overlaps(seg, **o)).count() != 1 {
+            return Some("the map of this volume overlaps another one".into());
+        }
+    }
+    None
 }
 
 fn read_header(source: &dyn BlockSource) -> Result<PvHeader> {
@@ -212,9 +408,11 @@ fn read_header(source: &dyn BlockSource) -> Result<PvHeader> {
 }
 
 /// A logical volume that could not be read.
-fn unreadable(source: &Arc<dyn BlockSource>, why: String, limits: Limits) -> Volume {
-    Volume(Arc::new(Inner {
+fn unreadable(source: &Arc<dyn BlockSource>, why: String, limits: Limits) -> Inner {
+    Inner {
         source: Arc::clone(source),
+        target: None,
+        refusal: None,
         name: String::new(),
         uuid: [0; 16],
         family: [0; 16],
@@ -225,7 +423,7 @@ fn unreadable(source: &Arc<dyn BlockSource>, why: String, limits: Limits) -> Vol
         users: Vec::new(),
         keys: Vec::new(),
         limits,
-    }))
+    }
 }
 
 fn read_volume(
@@ -234,7 +432,7 @@ fn read_volume(
     log: &Log,
     oid: u64,
     limits: Limits,
-) -> Volume {
+) -> Inner {
     match build_volume(source, header, log, oid, limits) {
         Ok(v) => v,
         Err(Error::Unsupported(why)) => unreadable(source, why.into_owned(), limits),
@@ -248,7 +446,7 @@ fn build_volume(
     log: &Log,
     oid: u64,
     limits: Limits,
-) -> Result<Volume> {
+) -> Result<Inner> {
     let info = log
         .of_type(TYPE_LV_INFO)
         .filter(|o| le64(&o.data, BLOCK_HEADER) == Some(oid))
@@ -313,8 +511,10 @@ fn build_volume(
     }
     let root = plist_at(&context.data, BLOCK_HEADER.saturating_add(48))?;
     let (kind, users, keys) = read_context(&root)?;
-    Ok(Volume(Arc::new(Inner {
+    Ok(Inner {
         source: Arc::clone(source),
+        target: None,
+        refusal: None,
         name,
         uuid,
         family,
@@ -325,7 +525,7 @@ fn build_volume(
         users,
         keys,
         limits,
-    })))
+    })
 }
 
 fn read_segments(
