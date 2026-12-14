@@ -2,6 +2,8 @@
 
 Read Apple Core Storage volumes in pure Rust, with no driver, no mounting and no `unsafe`: FileVault 2 and "Mac OS Extended (Journaled, Encrypted)" volumes unlocked by passphrase or recovery key, and unencrypted Core Storage volumes (converted volumes, the single-disk part of a Fusion Drive). Part of the [Disk Atlas](https://disk-atlas.julianloy.com/docs) family; the logical volume is an `atlas-fs-core` `BlockSource`, so the HFS+ reader opens it unchanged.
 
+## Quick start
+
 ```rust,no_run
 use std::sync::Arc;
 use atlas_fs_core::io::block::BlockSource;
