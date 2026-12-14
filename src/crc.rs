@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) 2026 Julian A. Loy.
 
 //! The checksum of every Core Storage block: CRC-32C (Castagnoli) started at

@@ -1,9 +1,9 @@
 [package]
 name = "atlas-corestorage"
-version = "26.1.0-a"
+version = "26.1.1-a"
 edition = "2024"
 rust-version = "1.88"
-license = "GPL-3.0-or-later"
+license = "MIT OR Apache-2.0"
 description = "Read Apple Core Storage volumes: FileVault 2 and Mac OS Extended (Journaled, Encrypted) unlock by passphrase or recovery key, the logical-to-physical map, and a decrypting block source for the HFS+ volume inside."
 repository = "https://github.com/05Narwhal/atlas-corestorage"
 documentation = "https://disk-atlas.julianloy.com/docs"
@@ -17,9 +17,9 @@ authors = ["Julian A. Loy"]
 test-util = []
 
 [dependencies]
-atlas-fs-core = { version = "26.1.0-a", path = "../atlas-fs-core" }
+atlas-fs-core = { version = "26.1.1-a", path = "../atlas-fs-core" }
 # AES-XTS (the 32-block path), PBKDF2 and the AES block cipher the key unwrap uses.
-atlas-luks = { version = "26.1.0-a", path = "../atlas-luks" }
+atlas-luks = { version = "26.1.1-a", path = "../atlas-luks" }
 # Secrets are wiped when dropped.
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
 # The base64 data of the encryption context.

@@ -35,7 +35,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-corestorage"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
  "atlas-luks",
