@@ -41,6 +41,15 @@ On two published sample volumes (the `log2timeline/dfvfs` test data: a FileVault
 
 The layout follows the libfvde project's *FileVault Drive Encryption (FVDE)* specification (Choudary, Metz), checked on the samples. Differences found: the PBKDF2 iteration count of a passphrase struct is at byte 168, not 172; the encrypted metadata is encrypted per 8192-byte unit with the unit's number as the tweak; the committed transaction is the newest one an intact clear copy names whose closing `0x0011` block is in the log.
 
+## Install
+
+```toml
+[dependencies]
+atlas-corestorage = "26.1.0-a"
+```
+
+Versions follow `26.MAJOR.MINOR-STAGE`: the year, the major and minor version, and a stage letter (`a` alpha, `b` beta, `s` stable). Cargo treats a stage suffix as a pre-release, so name the version exactly as above.
+
 ## Licence
 
 GPL-3.0-or-later.
