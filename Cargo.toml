@@ -17,7 +17,7 @@ authors = ["Julian A. Loy"]
 test-util = []
 
 [dependencies]
-atlas-fs-core = { version = "26.0.3-a", path = "../atlas-fs-core" }
+atlas-fs-core = { version = "26.1.0-a", path = "../atlas-fs-core" }
 # AES-XTS (the 32-block path), PBKDF2 and the AES block cipher the key unwrap uses.
 atlas-luks = { version = "26.1.0-a", path = "../atlas-luks" }
 # Secrets are wiped when dropped.
